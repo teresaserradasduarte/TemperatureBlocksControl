@@ -19,3 +19,6 @@ obj
 
 # Output directory
 output
+
+# Path of the next session's CSV, written by RUN_BEFORE_EACH_SESSION.py and emptied by Bonsai
+config/next_session.txt

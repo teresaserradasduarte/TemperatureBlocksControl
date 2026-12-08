@@ -1,0 +1,18 @@
+[project]
+name = "temperature-blocks"
+version = "0.1.0"
+description = "Generates the temperature block CSV for TemperatureControl_2TECs_V2.bonsai"
+requires-python = ">=3.13"
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+generate-blocks = "temperature_blocks:main"
+
+[tool.uv.build-backend]
+module-name = ["temperature_blocks"]
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.10.0"]
+build-backend = "uv_build"

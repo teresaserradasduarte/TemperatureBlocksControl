@@ -1,0 +1,27 @@
+animal_id: 6_Tissot
+batch: 20260404_WatchesGroup
+session:
+  name: TMBB7
+
+# Session folder = <output_root>/<batch>/<animal_id>/<session.name>/
+# Relative paths are taken from this config folder, so ../output is <repo>/output
+# (the same folder that ../output points to from src/, where the Bonsai workflow runs).
+output_root: ../output
+
+temperature_control:
+  # both     -> blocks alternate between regions, starting with first_region
+  # CB_only  -> every block manipulates CB, BG stays at baseline the whole session
+  # BG_only  -> every block manipulates BG, CB stays at baseline the whole session
+  # baseline -> CB and BG at baseline in every row (same number of rows as both)
+  mode: both
+  first_region: CB          # CB or BG, used when mode is both (and for the length in baseline)
+  n_blocks: 4               # total number of blocks (both: CB, BG, CB, BG)
+  baseline_temperature: 36  # whole numbers only: Bonsai reads the CSV as integers (%i)
+  temps_CB: [5, 15, 50]     # each block uses each of these once, in random order
+  temps_BG: [5, 15, 50]
+  # daily    -> seed = today's date (e.g. 20261208): same order for every session run today
+  # new      -> a fresh random seed
+  # existing -> copy the CSV of the last session that ran in this batch (any animal)
+  # 20261208 -> this exact seed, e.g. to repeat a day (or for a session after midnight)
+  # The seed used is saved in config_used_<HHmmss>.yml in the session folder.
+  temperature_seed: daily
