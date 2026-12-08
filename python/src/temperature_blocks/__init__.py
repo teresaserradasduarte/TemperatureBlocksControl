@@ -1,7 +1,8 @@
 """Generate the temperature block CSV for one session, straight into its output folder.
 
 Reads config/config.yml, creates <output_root>/<batch>/<animal_id>/<session>/ and writes there:
-    temperature_blocks_<animal>_<session>_<time>.csv   rows of "CB BG" (TEC1 TEC2), read by Bonsai
+    temperature_blocks_<animal>_<session>_<time>.csv   rows of "CB BG seconds" (TEC1 temperature,
+                                                       TEC2 temperature, row duration), read by Bonsai
     config_used_<time>.yml                             the config, the seed used, when it ran, and
                                                        which CSV it belongs to
 <animal> = animal_id without its leading number. <time> = HHmmss (as in Pull2Reach), so running
@@ -32,7 +33,8 @@ REGIONS = ("CB", "BG")
 MODES = ("both", "CB_only", "BG_only", "baseline")
 SEED_OPTIONS = ("daily", "new", "existing")
 # Settings that decide the CSV content; compared when temperature_seed is "existing".
-CONTENT_KEYS = ("mode", "first_region", "n_blocks", "baseline_temperature", "temps_CB", "temps_BG")
+CONTENT_KEYS = ("mode", "first_region", "n_blocks", "baseline_temperature", "temps_CB", "temps_BG",
+                "first_baseline_duration", "block_duration")
 TIME_SUFFIX = "%H%M%S"  # HHmmss, e.g. 171530, like Pull2Reach
 
 
@@ -42,6 +44,25 @@ class ConfigError(Exception):
 
 def is_whole_number(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def duration_seconds(value, name: str) -> int:
+    """'HH:MM:SS' (e.g. 00:03:00) or a whole number of seconds (e.g. 180) -> seconds.
+    Note: YAML itself already turns an unquoted 1:30:00 (no leading zero) into 5400 seconds."""
+    if is_whole_number(value):
+        seconds = value
+    else:
+        m = re.fullmatch(r"(\d+):([0-5]\d):([0-5]\d)", str(value).strip())
+        if not m:
+            raise ConfigError(f"{name} must be HH:MM:SS (e.g. 00:03:00) or whole seconds, got {value!r}")
+        seconds = int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3])
+    if seconds <= 0:
+        raise ConfigError(f"{name} must be longer than 0 seconds, got {value!r}")
+    return seconds
+
+
+def hms(seconds: int) -> str:
+    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
 
 
 # ---------------------------------------------------------------------------- config
@@ -84,6 +105,9 @@ def load_config(path: Path) -> dict:
         for t in temps:
             check_int(t, f"temps_{region} value")
 
+    for key in ("first_baseline_duration", "block_duration"):
+        duration_seconds(get(tc, key, "temperature_control"), key)
+
     seed = get(tc, "temperature_seed", "temperature_control")
     if not (seed in SEED_OPTIONS or is_whole_number(seed)):
         raise ConfigError(f"temperature_seed must be one of {SEED_OPTIONS} or a whole number, got {seed!r}")
@@ -111,20 +135,23 @@ def make_block(temps: list[int], baseline: int, rng: random.Random) -> list[int]
     return block
 
 
-def build_rows(tc: dict, rng: random.Random) -> list[tuple[int, int]]:
-    """Rows of (CB, BG). First row is baseline on both. In each block one region is
+def build_rows(tc: dict, rng: random.Random) -> list[tuple[int, int, int]]:
+    """Rows of (CB, BG, duration in seconds). First row is baseline on both and lasts
+    first_baseline_duration; every other row lasts block_duration. In each block one region is
     manipulated and the other stays at baseline, as in the original MATLAB script.
     In baseline mode every row is baseline on both, with the same number of rows as mode both."""
     baseline = tc["baseline_temperature"]
-    rows = [(baseline, baseline)]
+    first = duration_seconds(tc["first_baseline_duration"], "first_baseline_duration")
+    block = duration_seconds(tc["block_duration"], "block_duration")
+    rows = [(baseline, baseline, first)]
     for region in block_regions(tc):
         for t in make_block(tc[f"temps_{region}"], baseline, rng):
             if tc["mode"] == "baseline":
-                rows.append((baseline, baseline))
+                rows.append((baseline, baseline, block))
             elif region == "CB":
-                rows.append((t, baseline))
+                rows.append((t, baseline, block))
             else:
-                rows.append((baseline, t))
+                rows.append((baseline, t, block))
     return rows
 
 
@@ -189,22 +216,27 @@ def batch_folder(cfg: dict, config_path: Path) -> Path:
     return (root / str(cfg["batch"])).resolve()
 
 
-def write_csv(path: Path, rows: list[tuple[int, int]]) -> None:
-    # Space separated, CRLF line endings: same format as the MATLAB dlmwrite output.
+def write_csv(path: Path, rows: list[tuple[int, int, int]]) -> None:
+    # Space separated, CRLF line endings (as the MATLAB dlmwrite output). Bonsai reads "%i %i %i".
     with open(path, "w", newline="\r\n") as f:
-        for cb, bg in rows:
-            f.write(f"{cb} {bg}\n")
+        for cb, bg, seconds in rows:
+            f.write(f"{cb} {bg} {seconds}\n")
 
 
-def read_csv(path: Path) -> list[tuple[int, int]]:
+def read_csv(path: Path) -> list[tuple[int, int, int]]:
     with open(path, encoding="utf-8") as f:
-        return [tuple(int(v) for v in line.split()) for line in f if line.strip()]
+        rows = [tuple(int(v) for v in line.split()) for line in f if line.strip()]
+    if any(len(r) != 3 for r in rows):
+        raise ValueError(f"{path.name} does not have 3 columns (CB BG seconds); it was made before "
+                         f"durations were added, so it cannot be reused.")
+    return rows
 
 
-def print_rows(rows: list[tuple[int, int]]) -> None:
-    print("  row   CB   BG")
-    for i, (cb, bg) in enumerate(rows):
-        print(f"  {i:3d}  {cb:3d}  {bg:3d}")
+def print_rows(rows: list[tuple[int, int, int]]) -> None:
+    print("  row   CB   BG   duration")
+    for i, (cb, bg, seconds) in enumerate(rows):
+        print(f"  {i:3d}  {cb:3d}  {bg:3d}   {hms(seconds)}")
+    print(f"  total session: {hms(sum(r[2] for r in rows))}")
 
 
 def main(argv=None, now: datetime | None = None) -> int:
@@ -243,7 +275,12 @@ def main(argv=None, now: datetime | None = None) -> int:
                   f"  {batch_folder(cfg, config_path)}\nUse daily, new or a number instead.", file=sys.stderr)
             return 1
         source_csv, source_used = found
-        rows = read_csv(source_csv)
+        try:
+            rows = read_csv(source_csv)
+        except ValueError as e:
+            print(f"temperature_seed is 'existing', but {e}\nUse daily, new or a number instead.",
+                  file=sys.stderr)
+            return 1
         source_tc = source_used.get("temperature_control", {})
         seed = source_tc.get("seed_used")
         copied_from = source_csv.relative_to(batch_folder(cfg, config_path)).as_posix()
